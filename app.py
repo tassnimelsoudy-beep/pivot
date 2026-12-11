@@ -1,7 +1,8 @@
 import hashlib
 import re
 import secrets
-from datetime import date
+import tempfile
+from datetime import date, timedelta
 from pathlib import Path
 
 import plotly.graph_objects as go
@@ -40,8 +41,45 @@ def get_workspace_path(key):
 
 
 def leave_workspace():
+    demo_directory = st.session_state.get("demo_directory")
     for key in list(st.session_state.keys()):
         del st.session_state[key]
+    if demo_directory is not None:
+        demo_directory.cleanup()
+
+
+def seed_demo(db_path):
+    today = date.today()
+    examples = [
+        ("Linear Algebra", "Eigenvalues and eigenvectors", 1, 90, 5, 2, 30),
+        ("Statistics", "Hypothesis testing", 3, 120, 4, 1, 0),
+        ("Computer Science", "Sorting algorithms", 5, 60, 3, 4, 0),
+        ("History", "Review key dates", 6, 45, 2, 4, 45),
+    ]
+    for subject, topic, days, duration, difficulty, confidence, completed in examples:
+        save_task({
+            "subject": subject, "topic": topic,
+            "deadline": today + timedelta(days=days),
+            "duration": duration, "difficulty": difficulty,
+            "confidence": confidence, "completed_minutes": completed,
+        }, db_path)
+
+
+def start_demo():
+    # Each demo session owns a temporary database; it cannot open real workspaces.
+    directory = tempfile.TemporaryDirectory(prefix="pivot-demo-")
+    db_path = Path(directory.name) / "demo.db"
+    try:
+        init_database(db_path)
+        seed_demo(db_path)
+    except Exception:
+        directory.cleanup()
+        raise
+    st.session_state.demo_directory = directory
+    st.session_state.db_path = db_path
+    st.session_state.page = "Overview"
+    st.session_state.available_minutes = 180
+    st.session_state.energy_preference = "Normal"
 
 
 def go_to(page):
@@ -72,7 +110,7 @@ if "db_path" not in st.session_state:
         with st.container(border=True):
             st.subheader("New here?")
             st.write("Create your own private study workspace.")
-            if st.button("Create workspace", type="primary", use_container_width=True):
+            if st.button("Create workspace", type="primary", width="stretch"):
                 key = secrets.token_hex(24)
                 db_path = get_workspace_path(key)
                 init_database(db_path)
@@ -84,7 +122,7 @@ if "db_path" not in st.session_state:
             st.subheader("Welcome back!")
             with st.form("open_workspace_form"):
                 access_key = st.text_input("Workspace key", type="password")
-                if st.form_submit_button("Open workspace", use_container_width=True):
+                if st.form_submit_button("Open workspace", width="stretch"):
                     access_key = access_key.strip()
                     if not re.fullmatch(r"[0-9a-f]{48}", access_key):
                         st.error("Invalid workspace key.")
@@ -93,6 +131,11 @@ if "db_path" not in st.session_state:
                     else:
                         st.session_state.db_path = get_workspace_path(access_key)
                         st.rerun()
+    with st.container(border=True):
+        st.subheader("Just looking around?")
+        st.write("Explore a sample study plan with realistic tasks and progress. No workspace key needed.")
+        st.button("Explore demo", on_click=start_demo, width="stretch")
+        st.caption("Demo changes are temporary and separate from private workspaces.")
     st.caption("No email required. Keep your workspace key private; it cannot currently be recovered.")
     st.stop()
 
@@ -108,6 +151,9 @@ with st.sidebar:
     st.markdown('<div class="pivot-brand">pivot.</div>', unsafe_allow_html=True)
     st.caption("Change the plan, not the goal.")
     st.divider()
+    if "demo_directory" in st.session_state:
+        st.info("Demo mode · sample data only")
+        st.caption("Changes are temporary. Leave the demo to start your own workspace.")
     if "new_workspace_key" in st.session_state:
         st.warning("Save your workspace key somewhere private.")
         st.code(st.session_state.new_workspace_key)
@@ -117,7 +163,7 @@ with st.sidebar:
             st.rerun()
     page = st.radio("Navigation", ["Overview", "My tasks", "Study plan", "Progress", "Settings"], key="page")
     st.divider()
-    st.button("Leave workspace", on_click=leave_workspace, use_container_width=True)
+    st.button("Exit demo" if "demo_directory" in st.session_state else "Leave workspace", on_click=leave_workspace, width="stretch")
     st.caption("Built for Ryze Hacks 2026")
 
 tasks = load_tasks(db_path)
@@ -183,8 +229,8 @@ if page == "Overview":
         <div class="pivot-note"><strong>Life happens.</strong><br>
         Falling behind doesn't mean giving up. Make a plan that works with the time you have left.</div>
         """, unsafe_allow_html=True)
-        st.button("Adjust my study plan", type="primary", on_click=go_to, args=("Study plan",), use_container_width=True)
-        st.button("Log study progress", on_click=go_to, args=("Progress",), use_container_width=True)
+        st.button("Adjust my study plan", type="primary", on_click=go_to, args=("Study plan",), width="stretch")
+        st.button("Log study progress", on_click=go_to, args=("Progress",), width="stretch")
         st.caption("Your energy matters as much as your deadlines.")
 
 # MY TASKS
@@ -292,7 +338,7 @@ elif page == "Study plan":
         st.number_input("How many minutes of study time did you lose?", min_value=0, max_value=720,
                         value=30, step=15, key="_lost_widget")
         st.button("↻ Pivot my plan", type="primary", on_click=pivot_plan, disabled=not ranked_tasks,
-                  use_container_width=True)
+                  width="stretch")
     available = st.session_state.available_minutes
     if ranked_tasks:
         schedule, deferred, break_time = generate_schedule(tasks, available, st.session_state.energy_preference)
@@ -372,7 +418,7 @@ elif page == "Progress":
                 fig.update_layout(height=250, margin=dict(l=10, r=10, t=10, b=10), paper_bgcolor="rgba(0,0,0,0)",
                                   plot_bgcolor="rgba(0,0,0,0)", legend=dict(orientation="h", x=0.5, xanchor="center", y=-0.02),
                                   annotations=[dict(text=f"{completion:.0%}", x=0.5, y=0.5, showarrow=False, font=dict(size=27, color="#7254A3"))])
-                st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+                st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
             else:
                 st.info("Your chart will appear when you add tasks.")
     st.subheader("Progress by task")
@@ -389,10 +435,15 @@ elif page == "Progress":
 elif page == "Settings":
     st.title("Settings")
     with st.container(border=True):
-        st.subheader("Your private workspace")
-        st.write("Your tasks and progress are stored in a separate SQLite database. Keep your access key private.")
-        st.caption("If you lose your key, it cannot currently be recovered. Workspace data is stored on the server; persistence depends on the hosting setup.")
-        st.button("Leave workspace", key="leave_settings", on_click=leave_workspace)
+        if "demo_directory" in st.session_state:
+            st.subheader("Your demo workspace")
+            st.write("This workspace contains sample data. Changes are temporary and cannot be recovered after leaving.")
+            st.button("Exit demo", key="leave_settings", on_click=leave_workspace)
+        else:
+            st.subheader("Your private workspace")
+            st.write("Your tasks and progress are stored in a separate SQLite database. Keep your access key private.")
+            st.caption("If you lose your key, it cannot currently be recovered. Workspace data is stored on the server; persistence depends on the hosting setup.")
+            st.button("Leave workspace", key="leave_settings", on_click=leave_workspace)
     with st.container(border=True):
         st.subheader("About Pivot")
         st.write("Pivot helps students build a realistic study plan and adjust when life gets in the way.")
