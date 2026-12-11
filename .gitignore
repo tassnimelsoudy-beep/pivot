@@ -1,12 +1,20 @@
+# Python environment
 .venv/
 __pycache__/
 *.pyc
+
+# Private student data
+workspace_data/
 *.db
 *.db-journal
 *.db-wal
 *.db-shm
+
+# Secrets
 .env
 .env.*
 .streamlit/secrets.toml
+
+# System and testing files
 .DS_Store
 .pytest_cache/

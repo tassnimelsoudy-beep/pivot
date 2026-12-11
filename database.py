@@ -1,11 +1,12 @@
 import sqlite3
 from pathlib import Path
+from datetime import date
 
 DB_NAME = Path(__file__).with_name("pivot.db")
 
 
-def init_database():
-    conn = sqlite3.connect(DB_NAME)
+def init_database(db_path=DB_NAME):
+    conn = sqlite3.connect(db_path)
 
     conn.execute("""
         CREATE TABLE IF NOT EXISTS tasks (
@@ -23,8 +24,9 @@ def init_database():
     conn.commit()
     conn.close()
 
-def save_task(task):
-    conn = sqlite3.connect(DB_NAME)
+
+def save_task(task, db_path=DB_NAME):
+    conn = sqlite3.connect(db_path)
 
     cursor = conn.execute("""
         INSERT INTO tasks (
@@ -50,10 +52,8 @@ def save_task(task):
     return task_id
 
 
-def load_tasks():
-    from datetime import date
-
-    conn = sqlite3.connect(DB_NAME)
+def load_tasks(db_path=DB_NAME):
+    conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
 
     rows = conn.execute(
@@ -71,14 +71,53 @@ def load_tasks():
 
     return tasks
 
-def update_progress(task_id, completed_minutes):
-    conn = sqlite3.connect(DB_NAME)
+
+def update_progress(task_id, completed_minutes, db_path=DB_NAME):
+    conn = sqlite3.connect(db_path)
 
     conn.execute("""
         UPDATE tasks
         SET completed_minutes = ?
         WHERE id = ?
     """, (completed_minutes, task_id))
+
+    conn.commit()
+    conn.close()
+
+
+def delete_task(task_id, db_path=DB_NAME):
+    conn = sqlite3.connect(db_path)
+
+    conn.execute(
+        "DELETE FROM tasks WHERE id = ?",
+        (task_id,)
+    )
+
+    conn.commit()
+    conn.close()
+
+
+def update_task(task_id, task, db_path=DB_NAME):
+    conn = sqlite3.connect(db_path)
+
+    conn.execute("""
+        UPDATE tasks
+        SET subject = ?,
+            topic = ?,
+            deadline = ?,
+            duration = ?,
+            difficulty = ?,
+            confidence = ?
+        WHERE id = ?
+    """, (
+        task["subject"],
+        task["topic"],
+        task["deadline"].isoformat(),
+        task["duration"],
+        task["difficulty"],
+        task["confidence"],
+        task_id
+    ))
 
     conn.commit()
     conn.close()

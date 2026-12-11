@@ -1,271 +1,400 @@
+import hashlib
+import re
+import secrets
+from datetime import date
+from pathlib import Path
+
+import plotly.graph_objects as go
 import streamlit as st
-from scheduler import calculate_priority, prioritize_tasks
-from scheduler import generate_schedule
-from database import init_database, save_task, load_tasks, update_progress
 
-st.set_page_config(
-    page_title="Pivot",
-    page_icon="🌱",
-    layout="wide"
+from database import (
+    init_database, save_task, load_tasks, update_progress,
+    delete_task, update_task,
 )
-init_database()
-st.title("pivot.")
-st.subheader("Change the plan, not the goal.")
+from scheduler import calculate_priority, prioritize_tasks, generate_schedule
 
-st.write(
-    "An adaptive study planner that helps you "
-    "stay on track, even when life gets in the way."
-)
+st.set_page_config(page_title="Pivot", page_icon="🌱", layout="wide")
 
-st.divider()
+# Branding: static CSS only; user-provided task text is never inserted here.
+st.markdown("""
+<style>
+.block-container {max-width: 1120px; padding-top: 2.4rem; padding-bottom: 4rem;}
+.pivot-brand {font-size: 3.1rem; font-weight: 800; letter-spacing: -.07em; color: #7254A3; line-height: 1.05;}
+.pivot-eyebrow {font-size: .75rem; font-weight: 700; letter-spacing: .14em; color: #7254A3; margin-bottom: .55rem;}
+.pivot-hero {background: #E9E2F4; border: 1px solid #DDD1EE; border-radius: 22px; padding: 26px 30px; margin: 0 0 20px; color: #30283B;}
+.pivot-hero h1 {font-size: 2rem; line-height: 1.2; margin: 0 0 8px; padding: 0; color: #30283B;}
+.pivot-hero p {margin: 0; color: #554767; line-height: 1.6;}
+.pivot-note {background: #E1EBDF; border: 1px solid #C4D7C4; border-radius: 16px; padding: 17px 20px; color: #344D39; margin: 12px 0;}
+[data-testid="stMetric"] {background: #FFFFFF; border: 1px solid #E7DFEB; border-radius: 15px; padding: 14px 16px;}
+[data-testid="stMetricValue"] {color: #7254A3;}
+[data-testid="stSidebar"] {border-right: 1px solid #E2D9ED;}
+</style>
+""", unsafe_allow_html=True)
 
-if "database_loaded" not in st.session_state:
-    st.session_state.tasks = load_tasks()
-    st.session_state.database_loaded = True
+WORKSPACE_DIR = Path(__file__).parent / "workspace_data"
+WORKSPACE_DIR.mkdir(exist_ok=True)
 
-st.header("Add a study task")
 
-with st.form("task_form", clear_on_submit=True):
-    subject = st.text_input("Subject")
-    topic = st.text_input("What do you need to study?")
-    deadline = st.date_input("Deadline")
+def get_workspace_path(key):
+    return WORKSPACE_DIR / (hashlib.sha256(key.encode()).hexdigest() + ".db")
 
-    duration = st.number_input(
-        "Estimated study time (minutes)",
-        min_value=15,
-        max_value=600,
-        step=15
-    )
 
-    difficulty = st.slider("Difficulty level", 1, 5, 3)
-    confidence = st.slider("Confidence level", 1, 5, 3)
+def leave_workspace():
+    for key in list(st.session_state.keys()):
+        del st.session_state[key]
 
-    submitted = st.form_submit_button("Add task")
 
-    if submitted:
-        if subject.strip() and topic.strip():
-            task = {
-                "subject": subject,
-                "topic": topic,
-                "deadline": deadline,
-                "duration": duration,
-                "difficulty": difficulty,
-                "confidence": confidence
-            }
+def go_to(page):
+    st.session_state.page = page
 
-            task["id"] = save_task(task)
-            st.session_state.tasks.append(task)
-            st.success("Task added successfully!")
-        else:
-            st.error("Please enter a subject and topic.")
 
-st.divider()
-st.header("Your study tasks")
+def task_label(task):
+    return f"{task['subject']} — {task['topic']}"
 
-if st.session_state.tasks:
-    st.dataframe(st.session_state.tasks)
-else:
-    st.info("No tasks yet. Add your first study task!")
 
-st.divider()
-st.header("Your recommended study order")
+def remaining_minutes(task):
+    return max(0, task["duration"] - task.get("completed_minutes", 0))
 
-if st.session_state.tasks:
-    ranked_tasks = prioritize_tasks(st.session_state.tasks)
 
-    for index, task in enumerate(ranked_tasks, start=1):
-        priority = calculate_priority(task)
-
+# Access screen
+if "db_path" not in st.session_state:
+    st.markdown('<div class="pivot-brand">pivot.</div>', unsafe_allow_html=True)
+    st.markdown("**Change the plan, not the goal.**")
+    st.markdown("""
+    <div class="pivot-hero">
+      <div class="pivot-eyebrow">YOUR STUDY SPACE</div>
+      <h1>A little progress is still progress.</h1>
+      <p>Plan your studies around real life. Prioritize what matters, make room for rest, and adjust when things change.</p>
+    </div>
+    """, unsafe_allow_html=True)
+    left, right = st.columns(2)
+    with left:
         with st.container(border=True):
-            st.subheader(f"{index}. {task['subject']}")
-            st.write(task["topic"])
+            st.subheader("New here?")
+            st.write("Create your own private study workspace.")
+            if st.button("Create workspace", type="primary", use_container_width=True):
+                key = secrets.token_hex(24)
+                db_path = get_workspace_path(key)
+                init_database(db_path)
+                st.session_state.db_path = db_path
+                st.session_state.new_workspace_key = key
+                st.rerun()
+    with right:
+        with st.container(border=True):
+            st.subheader("Welcome back!")
+            with st.form("open_workspace_form"):
+                access_key = st.text_input("Workspace key", type="password")
+                if st.form_submit_button("Open workspace", use_container_width=True):
+                    access_key = access_key.strip()
+                    if not re.fullmatch(r"[0-9a-f]{48}", access_key):
+                        st.error("Invalid workspace key.")
+                    elif not get_workspace_path(access_key).is_file():
+                        st.error("Workspace not found.")
+                    else:
+                        st.session_state.db_path = get_workspace_path(access_key)
+                        st.rerun()
+    st.caption("No email required. Keep your workspace key private; it cannot currently be recovered.")
+    st.stop()
 
-            col1, col2, col3 = st.columns(3)
+# These state values are deliberately separate from page-specific widget keys.
+# Streamlit removes inactive widgets when navigating between pages.
+db_path = st.session_state.db_path
+init_database(db_path)
+for key, default in {"available_minutes": 180, "energy_preference": "Normal", "page": "Overview"}.items():
+    if key not in st.session_state:
+        st.session_state[key] = default
 
-            col1.metric("Priority score", priority)
-            col2.metric("Study time", f"{task['duration']} min")
-            col3.metric("Confidence", f"{task['confidence']}/5")
+with st.sidebar:
+    st.markdown('<div class="pivot-brand">pivot.</div>', unsafe_allow_html=True)
+    st.caption("Change the plan, not the goal.")
+    st.divider()
+    if "new_workspace_key" in st.session_state:
+        st.warning("Save your workspace key somewhere private.")
+        st.code(st.session_state.new_workspace_key)
+        st.caption("Anyone with this key can access your workspace.")
+        if st.button("I've saved my key"):
+            del st.session_state.new_workspace_key
+            st.rerun()
+    page = st.radio("Navigation", ["Overview", "My tasks", "Study plan", "Progress", "Settings"], key="page")
+    st.divider()
+    st.button("Leave workspace", on_click=leave_workspace, use_container_width=True)
+    st.caption("Built for Ryze Hacks 2026")
 
-            st.caption(f"Deadline: {task['deadline']}")
+tasks = load_tasks(db_path)
+ranked_tasks = prioritize_tasks(tasks)
+total_minutes = sum(t["duration"] for t in tasks)
+completed_minutes = sum(t.get("completed_minutes", 0) for t in tasks)
+completed_count = sum(remaining_minutes(t) == 0 for t in tasks)
+completion = completed_minutes / total_minutes if total_minutes else 0.0
 
-else:
-    st.info("Add study tasks to receive your recommendations.")
 
-st.divider()
-st.header("Create your study plan")
+def show_flash():
+    if "flash" in st.session_state:
+        st.success(st.session_state.pop("flash"))
 
-available_minutes = st.number_input(
-    "How many minutes do you have left today?",
-    min_value=0,
-    max_value=720,
-    value=180,
-    step=15,
-    key="available_minutes"
-)
 
-energy = st.radio(
-    "How is your energy today?",
-    ["Low", "Normal", "High"],
-    horizontal=True
-)
+def deadline_caption(task):
+    days = (task["deadline"] - date.today()).days
+    if days < 0:
+        return f"Overdue by {-days} day(s) · {task['deadline']:%b %d, %Y}"
+    if days == 0:
+        return f"Due today · {task['deadline']:%b %d, %Y}"
+    return f"Due in {days} day(s) · {task['deadline']:%b %d, %Y}"
 
-if st.session_state.tasks:
-    schedule, deferred, break_time = generate_schedule(
-        st.session_state.tasks,
-        available_minutes,
-        energy
-    )
 
-    st.subheader("Today's study plan")
+def show_ranked_task(task, index):
+    with st.container(border=True):
+        st.markdown(f"**{index}. {task['subject']}**")
+        st.write(task["topic"])
+        st.caption(deadline_caption(task))
+        a, b, c = st.columns(3)
+        a.metric("Priority", calculate_priority(task))
+        b.metric("Remaining", f"{remaining_minutes(task)} min")
+        c.metric("Confidence", f"{task['confidence']}/5")
 
-    for task in schedule:
+
+# OVERVIEW
+if page == "Overview":
+    st.markdown("""
+    <div class="pivot-hero">
+      <div class="pivot-eyebrow">TODAY'S OVERVIEW</div>
+      <h1>Small steps, big progress.</h1>
+      <p>Here's where you are today. You don't need a perfect plan to make meaningful progress.</p>
+    </div>
+    """, unsafe_allow_html=True)
+    a, b, c, d = st.columns(4)
+    a.metric("Pending tasks", len(ranked_tasks))
+    b.metric("Study progress", f"{completion:.0%}")
+    c.metric("Time left today", f"{st.session_state.available_minutes}m")
+    d.metric("Completed tasks", completed_count)
+    st.progress(completion)
+    st.caption(f"{completed_minutes} of {total_minutes} planned study minutes logged across your current tasks.")
+    left, right = st.columns([3, 2])
+    with left:
+        st.subheader("Your next steps")
+        if ranked_tasks:
+            for i, task in enumerate(ranked_tasks[:3], 1):
+                show_ranked_task(task, i)
+        else:
+            st.info("You're all caught up, or haven't added any tasks yet.")
+        st.button("Manage my tasks", on_click=go_to, args=("My tasks",))
+    with right:
+        st.markdown("""
+        <div class="pivot-note"><strong>Life happens.</strong><br>
+        Falling behind doesn't mean giving up. Make a plan that works with the time you have left.</div>
+        """, unsafe_allow_html=True)
+        st.button("Adjust my study plan", type="primary", on_click=go_to, args=("Study plan",), use_container_width=True)
+        st.button("Log study progress", on_click=go_to, args=("Progress",), use_container_width=True)
+        st.caption("Your energy matters as much as your deadlines.")
+
+# MY TASKS
+elif page == "My tasks":
+    st.title("My tasks")
+    st.caption("One topic at a time. Add, organize, and update what you need to study.")
+    show_flash()
+    with st.expander("Add a study task", expanded=not tasks):
+        with st.form("task_form", clear_on_submit=True):
+            a, b = st.columns(2)
+            subject = a.text_input("Subject")
+            topic = b.text_input("What do you need to study?")
+            a, b = st.columns(2)
+            deadline = a.date_input("Deadline")
+            duration = b.number_input("Estimated study time (minutes)", min_value=15, max_value=600, value=60, step=15)
+            a, b = st.columns(2)
+            difficulty = a.slider("Difficulty level", 1, 5, 3)
+            confidence = b.slider("Confidence level", 1, 5, 3)
+            if st.form_submit_button("Add task", type="primary"):
+                if not subject.strip() or not topic.strip():
+                    st.error("Please enter a subject and topic.")
+                else:
+                    save_task({"subject": subject.strip(), "topic": topic.strip(), "deadline": deadline,
+                               "duration": duration, "difficulty": difficulty, "confidence": confidence,
+                               "completed_minutes": 0}, db_path)
+                    st.session_state.flash = "Task added successfully!"
+                    st.rerun()
+    st.subheader("Your study tasks")
+    if not tasks:
+        st.info("No tasks yet. Add your first study task!")
+    for task in tasks:
+        with st.container(border=True):
+            left, right = st.columns([3, 1])
+            with left:
+                st.markdown(f"**{task['subject']}**")
+                st.write(task["topic"])
+                st.caption(deadline_caption(task))
+            with right:
+                st.metric("Remaining", f"{remaining_minutes(task)} min")
+                if not remaining_minutes(task):
+                    st.caption("✓ Completed")
+            st.progress(task.get("completed_minutes", 0) / task["duration"])
+            with st.expander("Edit or delete task"):
+                with st.form(f"edit_form_{task['id']}"):
+                    a, b = st.columns(2)
+                    subject = a.text_input("Subject", value=task["subject"])
+                    topic = b.text_input("Topic", value=task["topic"])
+                    a, b = st.columns(2)
+                    deadline = a.date_input("Deadline", value=task["deadline"])
+                    duration = b.number_input("Study time (minutes)", min_value=15, max_value=600, value=task["duration"], step=15)
+                    a, b = st.columns(2)
+                    difficulty = a.slider("Difficulty", 1, 5, task["difficulty"])
+                    confidence = b.slider("Confidence", 1, 5, task["confidence"])
+                    if st.form_submit_button("Save changes"):
+                        if not subject.strip() or not topic.strip():
+                            st.error("Subject and topic are required.")
+                        elif duration < task.get("completed_minutes", 0):
+                            st.error("Study time cannot be less than already completed minutes.")
+                        else:
+                            update_task(task["id"], {"subject": subject.strip(), "topic": topic.strip(),
+                                        "deadline": deadline, "duration": duration, "difficulty": difficulty,
+                                        "confidence": confidence}, db_path)
+                            st.session_state.flash = "Task updated successfully!"
+                            st.rerun()
+                with st.form(f"delete_form_{task['id']}"):
+                    confirm = st.checkbox("I understand this deletes the task and its progress.")
+                    if st.form_submit_button("Delete task"):
+                        if confirm:
+                            delete_task(task["id"], db_path)
+                            st.session_state.flash = "Task deleted."
+                            st.rerun()
+                        else:
+                            st.warning("Please confirm before deleting.")
+
+# STUDY PLAN
+elif page == "Study plan":
+    st.title("Study plan")
+    st.caption("A realistic plan based on your deadlines, confidence, difficulty and available time.")
+    show_flash()
+
+    def sync_time():
+        st.session_state.available_minutes = st.session_state._available_widget
+
+    def sync_energy():
+        st.session_state.energy_preference = st.session_state._energy_widget
+
+    def pivot_plan():
+        old = st.session_state.available_minutes
+        new = max(0, old - st.session_state._lost_widget)
+        st.session_state.available_minutes = new
+        st.session_state._available_widget = new
+        st.session_state.flash = f"Your plan has been adjusted from {old} to {new} minutes."
+
+    st.session_state._available_widget = st.session_state.available_minutes
+    st.session_state._energy_widget = st.session_state.energy_preference
+    a, b = st.columns(2)
+    a.number_input("How many minutes do you have left today?", min_value=0, max_value=720,
+                   step=15, key="_available_widget", on_change=sync_time)
+    b.radio("How is your energy today?", ["Low", "Normal", "High"], horizontal=True,
+            key="_energy_widget", on_change=sync_energy)
+    with st.container(border=True):
+        st.markdown("""
+        <div class="pivot-note"><strong>Life happens.</strong><br>Lost some study time? Adjust your plan without starting over.</div>
+        """, unsafe_allow_html=True)
+        st.number_input("How many minutes of study time did you lose?", min_value=0, max_value=720,
+                        value=30, step=15, key="_lost_widget")
+        st.button("↻ Pivot my plan", type="primary", on_click=pivot_plan, disabled=not ranked_tasks,
+                  use_container_width=True)
+    available = st.session_state.available_minutes
+    if ranked_tasks:
+        schedule, deferred, break_time = generate_schedule(tasks, available, st.session_state.energy_preference)
+        study_time = sum(t["allocated_time"] for t in schedule)
+        spare = max(0, available - study_time - break_time)
+        a, b, c = st.columns(3)
+        a.metric("Planned study", f"{study_time} min")
+        b.metric("Reserved breaks", f"{break_time} min")
+        c.metric("Unallocated time", f"{spare} min")
+        st.subheader("Today's study plan")
+        if not schedule:
+            st.info("No study time available right now. Your unfinished tasks are still saved.")
+        for index, task in enumerate(schedule, 1):
+            with st.container(border=True):
+                a, b = st.columns([3, 1])
+                a.markdown(f"**{index}. {task['subject']}**")
+                a.write(task["topic"])
+                a.caption(deadline_caption(task))
+                b.metric("Study block", f"{task['allocated_time']} min")
+        if break_time:
+            st.info(f"☕ Reserve {break_time} minutes for breaks across your study time.")
+        if deferred:
+            st.subheader("Save for later")
+            for task in deferred:
+                st.write(f"{task_label(task)} — {task['remaining_duration']} minutes remaining")
+        with st.expander("Why these tasks come first"):
+            st.caption("Our prototype ranks tasks using deadline urgency, difficulty and confidence. Energy changes the reserved break budget, not the priority score.")
+            for index, task in enumerate(ranked_tasks, 1):
+                show_ranked_task(task, index)
+    else:
+        st.info("No unfinished tasks to schedule.")
+        st.button("Add a task", on_click=go_to, args=("My tasks",))
+
+# PROGRESS
+elif page == "Progress":
+    st.title("Your progress")
+    st.caption("Small wins count. Record what you've studied and see how far you've come.")
+    show_flash()
+
+    def log_study(task_id, minutes):
+        current = next((t for t in load_tasks(db_path) if t["id"] == task_id), None)
+        if current is None:
+            return
+        actual = min(minutes, remaining_minutes(current))
+        update_progress(task_id, current.get("completed_minutes", 0) + actual, db_path)
+        st.session_state.available_minutes = max(0, st.session_state.available_minutes - actual)
+        st.session_state.flash = f"Great job! You completed {actual} minutes of {current['subject']}."
+
+    a, b, c = st.columns(3)
+    a.metric("Minutes studied", completed_minutes)
+    b.metric("Tasks completed", f"{completed_count}/{len(tasks)}")
+    c.metric("Overall progress", f"{completion:.0%}")
+    left, right = st.columns([3, 2])
+    with left:
+        with st.container(border=True):
+            st.subheader("Log study time")
+            unfinished = {t["id"]: t for t in ranked_tasks}
+            if unfinished:
+                selected = st.selectbox("What did you study?", list(unfinished), format_func=lambda i: task_label(unfinished[i]))
+                remaining = remaining_minutes(unfinished[selected])
+                minutes = st.number_input("How many minutes did you complete?", min_value=1,
+                                          max_value=remaining, value=min(30, remaining),
+                                          key=f"study_minutes_{selected}_{remaining}")
+                st.button("Log study time", type="primary", on_click=log_study, args=(selected, minutes))
+            elif tasks:
+                st.success("You've completed all your study tasks!")
+            else:
+                st.info("Add a task to start tracking progress.")
+            st.caption("Logged minutes are deducted from the time you have left today. Don't also count them as lost time.")
+    with right:
+        with st.container(border=True):
+            st.subheader("Study breakdown")
+            if total_minutes:
+                fig = go.Figure(go.Pie(labels=["Completed", "Remaining"], values=[completed_minutes, max(0, total_minutes-completed_minutes)],
+                                       hole=0.72, sort=False, marker=dict(colors=["#7254A3", "#DFE9DD"]), textinfo="none",
+                                       hovertemplate="%{label}: %{value} min<extra></extra>"))
+                fig.update_layout(height=250, margin=dict(l=10, r=10, t=10, b=10), paper_bgcolor="rgba(0,0,0,0)",
+                                  plot_bgcolor="rgba(0,0,0,0)", legend=dict(orientation="h", x=0.5, xanchor="center", y=-0.02),
+                                  annotations=[dict(text=f"{completion:.0%}", x=0.5, y=0.5, showarrow=False, font=dict(size=27, color="#7254A3"))])
+                st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+            else:
+                st.info("Your chart will appear when you add tasks.")
+    st.subheader("Progress by task")
+    for task in tasks:
         with st.container(border=True):
             st.markdown(f"**{task['subject']}**")
             st.write(task["topic"])
-            st.write(f"{task['allocated_time']} minutes")
+            done = task.get("completed_minutes", 0)
+            ratio = done / task["duration"]
+            st.progress(ratio)
+            st.caption(f"{done} of {task['duration']} minutes completed ({ratio:.0%})")
 
-    st.info(f"☕ Reserved break time: {break_time} minutes")
-
-    if deferred:
-        st.subheader("Save for later")
-
-        for task in deferred:
-            st.write(
-                f"{task['subject']} — "
-                f"{task['remaining_duration']} minutes remaining"
-            )
-else:
-    st.info("Add tasks to generate your study plan.")
-
-st.divider()
-st.header("Life happens.")
-
-st.write(
-    "Fell behind? Something unexpected happened? "
-    "Let's adjust your plan."
-)
-
-lost_minutes = st.number_input(
-    "How many minutes of study time did you lose?",
-    min_value=0,
-    max_value=720,
-    value=30,
-    step=15,
-    key="lost_minutes"
-)
-
-
-def pivot_plan():
-    previous_time = st.session_state.available_minutes
-
-    new_time = max(
-        0,
-        previous_time - st.session_state.lost_minutes
-    )
-
-    st.session_state.available_minutes = new_time
-
-    st.session_state.pivot_message = (
-        f"Your plan has been adjusted from "
-        f"{previous_time} to {new_time} minutes."
-    )
-
-
-st.button(
-    "Pivot my plan",
-    on_click=pivot_plan,
-    type="primary",
-    disabled=not st.session_state.tasks
-)
-
-if "pivot_message" in st.session_state:
-    st.success(st.session_state.pivot_message)
-
-st.divider()
-st.header("Track your progress")
-
-def log_study(task_index, minutes):
-    task = st.session_state.tasks[task_index]
-
-    task["completed_minutes"] = min(
-        task["duration"],
-        task.get("completed_minutes", 0) + minutes
-    )
-
-    update_progress(
-        task["id"],
-        task["completed_minutes"]
-    )
-
-    st.session_state.available_minutes = max(
-        0,
-        st.session_state.available_minutes - minutes
-    )
-
-    st.session_state.progress_message = (
-        f"Great job! You completed {minutes} minutes "
-        f"of {task['subject']}."
-    )
-
-
-unfinished_tasks = [
-    i for i, task in enumerate(st.session_state.tasks)
-    if task.get("completed_minutes", 0) < task["duration"]
-]
-
-if unfinished_tasks:
-    selected_task = st.selectbox(
-        "What did you study?",
-        unfinished_tasks,
-        format_func=lambda i: (
-            st.session_state.tasks[i]["subject"]
-            + " — "
-            + st.session_state.tasks[i]["topic"]
-        )
-    )
-
-    task = st.session_state.tasks[selected_task]
-
-    remaining = (
-        task["duration"]
-        - task.get("completed_minutes", 0)
-    )
-
-    studied_minutes = st.number_input(
-        "How many minutes did you complete?",
-        min_value=1,
-        max_value=remaining,
-        value=min(30, remaining)
-    )
-
-    st.button(
-        "Log study time",
-        on_click=log_study,
-        args=(selected_task, studied_minutes)
-    )
-
-elif st.session_state.tasks:
-    st.success("You've completed all your study tasks!")
-
-else:
-    st.info("Add a task to start tracking progress.")
-
-if "progress_message" in st.session_state:
-    st.success(st.session_state.progress_message)
-
-st.subheader("Your overall progress")
-
-for task in st.session_state.tasks:
-    completed = task.get("completed_minutes", 0)
-    total = task["duration"]
-    progress = completed / total
-
+# SETTINGS
+elif page == "Settings":
+    st.title("Settings")
     with st.container(border=True):
-        st.markdown(f"**{task['subject']}**")
-        st.write(task["topic"])
-        st.progress(progress)
-
-        st.caption(
-            f"{completed} of {total} minutes completed "
-            f"({progress * 100:.0f}%)"
-        )
+        st.subheader("Your private workspace")
+        st.write("Your tasks and progress are stored in a separate SQLite database. Keep your access key private.")
+        st.caption("If you lose your key, it cannot currently be recovered. Workspace data is stored on the server; persistence depends on the hosting setup.")
+        st.button("Leave workspace", key="leave_settings", on_click=leave_workspace)
+    with st.container(border=True):
+        st.subheader("About Pivot")
+        st.write("Pivot helps students build a realistic study plan and adjust when life gets in the way.")
+        st.caption("Built for Ryze Hacks 2026 · Python, Streamlit, SQLite and Plotly.")
+        st.caption("Daily time and energy preferences are session-based and reset when you leave or refresh the workspace. Priority and break rules are prototype heuristics, not clinical recommendations.")

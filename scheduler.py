@@ -18,8 +18,13 @@ def calculate_priority(task):
 
 
 def prioritize_tasks(tasks):
+    unfinished_tasks = [
+        task for task in tasks
+        if task.get("completed_minutes", 0) < task["duration"]
+    ]
+
     return sorted(
-        tasks,
+        unfinished_tasks,
         key=calculate_priority,
         reverse=True
     )
