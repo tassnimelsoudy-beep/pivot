@@ -3,6 +3,11 @@
 
 **Change the plan, not the goal.**
 
+[**Live Demo**](https://pivot-study.streamlit.app/)
+
+Click **Explore demo** to experience Pivot without creating a workspace.
+
+
 Pivot is an adaptive study planner that helps overwhelmed students prioritize their academic responsibilities, manage their time, and recover from unexpected disruptions without sacrificing their wellbeing.
 
 Built for **Ryze Hacks 2026 — Student Wellbeing and Productivity**.
