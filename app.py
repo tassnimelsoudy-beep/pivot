@@ -161,7 +161,24 @@ with st.sidebar:
         if st.button("I've saved my key"):
             del st.session_state.new_workspace_key
             st.rerun()
-    page = st.radio("Navigation", ["Overview", "My tasks", "Study plan", "Progress", "Settings"], key="page")
+    st.caption("NAVIGATION")
+    page = st.session_state.page
+    navigation = {
+        "Overview": "⌂  Overview",
+        "My tasks": "☷  My tasks",
+        "Study plan": "◷  Study plan",
+        "Progress": "▥  Progress",
+        "Settings": "⚙  Settings",
+    }
+    for destination, label in navigation.items():
+        st.button(
+            label,
+            key=f"nav_{destination}",
+            type="primary" if page == destination else "secondary",
+            width="stretch",
+            on_click=go_to,
+            args=(destination,),
+        )
     st.divider()
     st.button("Exit demo" if "demo_directory" in st.session_state else "Leave workspace", on_click=leave_workspace, width="stretch")
     st.caption("Built for Ryze Hacks 2026")
@@ -188,14 +205,65 @@ def deadline_caption(task):
     return f"Due in {days} day(s) · {task['deadline']:%b %d, %Y}"
 
 
+def show_priority(task):
+    # Display-only bands: the scheduler still uses its original numeric score.
+    if remaining_minutes(task) == 0:
+        st.markdown(":green[**Completed**]")
+        return
+    score = calculate_priority(task)
+    if score >= 4:
+        st.markdown(":red[**High priority**]")
+    elif score >= 2.5:
+        st.markdown(":orange[**Medium priority**]")
+    else:
+        st.markdown(":green[**Low priority**]")
+
+
+def show_time_breakdown(schedule, break_time, spare, available):
+    # This is a time budget, not a clock-based timeline or prescribed break order.
+    if available == 0:
+        return
+    colors = ["#7254A3", "#56836B", "#59779B", "#9663A1", "#9A7750"]
+    segments = [
+        (f"Task {i + 1}", task["allocated_time"], colors[i % len(colors)])
+        for i, task in enumerate(schedule)
+    ]
+    if break_time:
+        segments.append(("Reserved breaks", break_time, "#D9BD96"))
+    if spare:
+        segments.append(("Unallocated time", spare, "#DDD8E1"))
+    fig = go.Figure()
+    for label, minutes, color in segments:
+        fig.add_trace(go.Bar(
+            name=label, x=[minutes], y=["Time budget"], orientation="h",
+            marker=dict(color=color, line=dict(color="#FBF8F3", width=1)),
+            text=[f"{minutes}m" if minutes / available >= 0.09 else ""],
+            textposition="inside", insidetextanchor="middle",
+            hovertemplate=f"{label}: %{{x}} min<extra></extra>",
+        ))
+    fig.update_layout(
+        barmode="stack", height=110, showlegend=False,
+        margin=dict(l=0, r=5, t=5, b=35),
+        paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+        xaxis=dict(range=[0, available], title="Minutes", fixedrange=True,
+                   showgrid=False, zeroline=False),
+        yaxis=dict(visible=False, fixedrange=True),
+    )
+    st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+    for i, task in enumerate(schedule, 1):
+        st.text(f"Task {i}: {task['subject']} · {task['allocated_time']} min")
+    st.caption(f"Breaks: {break_time} min · Unallocated: {spare} min. Breaks can be taken throughout the study session.")
+
+
 def show_ranked_task(task, index):
     with st.container(border=True):
         st.markdown(f"**{index}. {task['subject']}**")
         st.write(task["topic"])
         st.caption(deadline_caption(task))
+        show_priority(task)
         a, b, c = st.columns(3)
         a.metric("Priority", calculate_priority(task))
-        b.metric("Remaining", f"{remaining_minutes(task)} min")
+        b.metric("Remaining (min)", remaining_minutes(task))
         c.metric("Confidence", f"{task['confidence']}/5")
 
 
@@ -268,10 +336,9 @@ elif page == "My tasks":
                 st.markdown(f"**{task['subject']}**")
                 st.write(task["topic"])
                 st.caption(deadline_caption(task))
+                show_priority(task)
             with right:
                 st.metric("Remaining", f"{remaining_minutes(task)} min")
-                if not remaining_minutes(task):
-                    st.caption("✓ Completed")
             st.progress(task.get("completed_minutes", 0) / task["duration"])
             with st.expander("Edit or delete task"):
                 with st.form(f"edit_form_{task['id']}"):
@@ -348,6 +415,8 @@ elif page == "Study plan":
         a.metric("Planned study", f"{study_time} min")
         b.metric("Reserved breaks", f"{break_time} min")
         c.metric("Unallocated time", f"{spare} min")
+        st.subheader("Your time breakdown")
+        show_time_breakdown(schedule, break_time, spare, available)
         st.subheader("Today's study plan")
         if not schedule:
             st.info("No study time available right now. Your unfinished tasks are still saved.")
@@ -357,6 +426,8 @@ elif page == "Study plan":
                 a.markdown(f"**{index}. {task['subject']}**")
                 a.write(task["topic"])
                 a.caption(deadline_caption(task))
+                with a:
+                    show_priority(task)
                 b.metric("Study block", f"{task['allocated_time']} min")
         if break_time:
             st.info(f"☕ Reserve {break_time} minutes for breaks across your study time.")
@@ -365,7 +436,7 @@ elif page == "Study plan":
             for task in deferred:
                 st.write(f"{task_label(task)} — {task['remaining_duration']} minutes remaining")
         with st.expander("Why these tasks come first"):
-            st.caption("Our prototype ranks tasks using deadline urgency, difficulty and confidence. Energy changes the reserved break budget, not the priority score.")
+            st.caption("Our prototype ranks tasks using deadline urgency, difficulty and confidence. Energy changes the reserved break budget, not the priority score. Display bands: high is 4 or above, medium is 2.5 to below 4, and low is below 2.5. These are prototype thresholds, not a validated measure of urgency.")
             for index, task in enumerate(ranked_tasks, 1):
                 show_ranked_task(task, index)
     else:
